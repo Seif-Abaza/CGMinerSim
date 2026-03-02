@@ -1,0 +1,447 @@
+#!/bin/sh
+#
+# cgminer-sim init.d script for Antminer Simulator v20
+# Compatible with OpenWrt/Embedded Linux systems
+#
+# Installation:
+#   cp cgminer-sim /etc/init.d/cgminer-sim
+#   chmod +x /etc/init.d/cgminer-sim
+#   /etc/init.d/cgminer-sim enable
+#   /etc/init.d/cgminer-sim start
+#
+# Version: 20.1.6
+# Compatible with: cgminer-sim-v20.c
+#
+
+### BEGIN INIT INFO
+# Provides:          cgminer-sim
+# Required-Start:    $network $local_fs
+# Required-Stop:     $network $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: CGMiner Simulator for Antminer
+# Description:       Mining hardware simulator with cgminer API compatibility
+### END INIT INFO
+
+# ==================== Configuration ====================
+DAEMON=/usr/bin/cgminer-sim
+PIDFILE=/var/run/cgminer-sim.pid
+LOGFILE=/tmp/cgminer-sim.log
+CONFFILE=/config/cgminer.conf
+
+# Default options - modify in /etc/default/cgminer-sim
+MODEL=7              # 7 = S19K Pro (see model list below)
+API_PORT=4028
+WEB_PORT=8080          # Changed from 8080 to match cgminer-sim-v20.c default
+DEBUG_MODE=1
+VERBOSE_MODE=0
+DAEMON_MODE=1        # Run as daemon (background)
+AUTO_RESTART=1       # Auto-restart on crash
+
+# Model Reference (from cgminer-sim-v20.c profiles[]):
+#   0  = Antminer S9
+#   1  = Antminer S9k
+#   2  = Antminer S9SE
+#   3  = Antminer S19
+#   4  = Antminer S19 Pro
+#   5  = Antminer S19j
+#   6  = Antminer S19j Pro
+#   7  = Antminer S19k Pro  ← DEFAULT
+#   8  = Antminer S19 XP
+#   9  = Antminer S21
+#   10 = Antminer S21 Pro
+#   11 = Antminer S21 XP Hyd
+#   12 = Antminer T19
+#   13 = Antminer L7
+#   14 = Antminer D7
+#   15 = Antminer K7
+#   16 = Antminer KS5
+#   17 = Avalon Nano 3
+#   18 = Avalon Nano 3S
+#   19 = Avalon Mini 3
+#   20 = Avalon A1346
+#   21 = Avalon A1366
+#   22 = WhatsMiner M30S
+#   23 = WhatsMiner M31S
+#   24 = WhatsMiner M50
+
+# Load config if exists
+[ -f /etc/default/cgminer-sim ] && . /etc/default/cgminer-sim
+
+# Check daemon exists
+[ -x $DAEMON ] || {
+    echo "ERROR: Daemon not found at $DAEMON"
+    exit 1
+}
+
+# ==================== Functions ====================
+
+# Function: check if running
+is_running() {
+    if [ -f "$PIDFILE" ]; then
+        PID=$(cat "$PIDFILE" 2>/dev/null)
+        if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# Function: get PID
+get_pid() {
+    if [ -f "$PIDFILE" ]; then
+        cat "$PIDFILE" 2>/dev/null
+    fi
+}
+
+# Function: log message
+log_msg() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOGFILE" 2>/dev/null
+}
+
+# Function: start daemon
+do_start() {
+    if is_running; then
+        echo "cgminer-sim is already running (PID: $(get_pid))"
+        return 1
+    fi
+
+    log_msg "Starting CGMiner Simulator..."
+    
+    # Wait for system to be ready (network, filesystem)
+    sleep 2
+    
+    # Ensure config directory exists
+    mkdir -p /config 2>/dev/null
+    
+    # Build command arguments
+    ARGS=""
+    
+    # Add model selection (REQUIRED)
+    if [ -n "$MODEL" ]; then
+        ARGS="$ARGS -m $MODEL"
+    else
+        log_msg "ERROR: MODEL not specified"
+        return 1
+    fi
+    
+    # Add API port
+    ARGS="$ARGS -a $API_PORT"
+    
+    # Add web interface port
+    ARGS="$ARGS -w $WEB_PORT"
+    
+    # Add log file
+    ARGS="$ARGS -l $LOGFILE"
+    
+    # Add PID file
+    ARGS="$ARGS -p $PIDFILE"
+    
+    # Add daemon mode
+    if [ "$DAEMON_MODE" = "1" ]; then
+        ARGS="$ARGS -d"
+    fi
+    
+    # Add debug mode if enabled
+    if [ "$DEBUG_MODE" = "1" ]; then
+        ARGS="$ARGS -D"
+    fi
+    
+    # Add verbose mode if enabled
+    if [ "$VERBOSE_MODE" = "1" ]; then
+        ARGS="$ARGS -v"
+    fi
+    
+    # Add API listening options (always enabled for simulator)
+    ARGS="$ARGS --api-listen --api-network"
+    
+    # Add API allow all (for testing)
+    ARGS="$ARGS --api-allow W:0.0.0.0/0"
+    
+    # Start daemon
+    log_msg "Starting with args: $DAEMON $ARGS"
+    
+    if [ "$DAEMON_MODE" = "1" ]; then
+        # Daemon mode - use start-stop-daemon
+        start-stop-daemon -S -b -m -p "$PIDFILE" \
+            -x "$DAEMON" -- $ARGS
+    else
+        # Foreground mode
+        $DAEMON $ARGS &
+        echo $! > "$PIDFILE"
+    fi
+    
+    # Wait for process to start
+    sleep 2
+    
+    if is_running; then
+        log_msg "cgminer-sim started successfully (PID: $(get_pid))"
+        log_msg "Model: $MODEL, API Port: $API_PORT, Web Port: $WEB_PORT"
+        return 0
+    else
+        log_msg "ERROR: Failed to start cgminer-sim"
+        return 1
+    fi
+}
+
+# Function: stop daemon
+do_stop() {
+    if ! is_running; then
+        echo "cgminer-sim is not running"
+        rm -f "$PIDFILE" 2>/dev/null
+        return 0
+    fi
+    
+    PID=$(get_pid)
+    log_msg "Stopping cgminer-sim (PID: $PID)..."
+    
+    # Send SIGTERM for graceful shutdown
+    kill -TERM "$PID" 2>/dev/null
+    
+    # Wait for process to die
+    count=0
+    while is_running && [ $count -lt 10 ]; do
+        sleep 1
+        count=$((count + 1))
+        log_msg "Waiting for shutdown... ($count/10)"
+    done
+    
+    if is_running; then
+        log_msg "Force killing cgminer-sim..."
+        kill -9 "$PID" 2>/dev/null
+        sleep 1
+    fi
+    
+    rm -f "$PIDFILE" 2>/dev/null
+    log_msg "cgminer-sim stopped"
+    return 0
+}
+
+# Function: restart daemon
+do_restart() {
+    log_msg "Restarting cgminer-sim..."
+    do_stop
+    sleep 2
+    do_start
+}
+
+# Function: reload configuration (SIGHUP)
+do_reload() {
+    if ! is_running; then
+        echo "cgminer-sim is not running"
+        return 1
+    fi
+    
+    PID=$(get_pid)
+    log_msg "Reloading configuration (PID: $PID)..."
+    
+    # Send SIGHUP to trigger config reload
+    kill -HUP "$PID" 2>/dev/null
+    
+    sleep 1
+    log_msg "Configuration reload signal sent"
+    return 0
+}
+
+# Function: show status
+do_status() {
+    if is_running; then
+        PID=$(get_pid)
+        echo "cgminer-sim is running (PID: $PID)"
+        
+        # Show process info
+        if command -v ps >/dev/null 2>&1; then
+            echo ""
+            echo "Process Info:"
+            ps -p $PID -o pid,vsz,rss,pcpu,time,comm 2>/dev/null || true
+        fi
+        
+        # Show API status
+        echo ""
+        echo "API Status:"
+        if command -v nc >/dev/null 2>&1; then
+            echo '{"command":"summary"}' | nc -w 2 127.0.0.1 $API_PORT 2>/dev/null | head -c 200
+            echo ""
+        fi
+    else
+        echo "cgminer-sim is not running"
+        [ -f "$PIDFILE" ] && {
+            echo "Stale PID file found: $PIDFILE"
+            rm -f "$PIDFILE"
+        }
+    fi
+}
+
+# Function: show model list
+show_models() {
+    echo "Available Miner Models:"
+    echo "  0  = Antminer S9          (13.5 TH/s)"
+    echo "  1  = Antminer S9k         (14.0 TH/s)"
+    echo "  2  = Antminer S9SE        (16.0 TH/s)"
+    echo "  3  = Antminer S19         (95.0 TH/s)"
+    echo "  4  = Antminer S19 Pro     (110.0 TH/s)"
+    echo "  5  = Antminer S19j        (90.0 TH/s)"
+    echo "  6  = Antminer S19j Pro    (104.0 TH/s)"
+    echo "  7  = Antminer S19k Pro    (120.0 TH/s) ← DEFAULT"
+    echo "  8  = Antminer S19 XP      (140.0 TH/s)"
+    echo "  9  = Antminer S21         (200.0 TH/s)"
+    echo "  10 = Antminer S21 Pro     (234.0 TH/s)"
+    echo "  11 = Antminer S21 XP Hyd  (473.0 TH/s)"
+    echo "  12 = Antminer T19         (84.0 TH/s)"
+    echo "  13 = Antminer L7          (9.5 GH/s)"
+    echo "  14 = Antminer D7          (1286.0 GH/s)"
+    echo "  15 = Antminer K7          (63.5 TH/s)"
+    echo "  16 = Antminer KS5         (21.0 TH/s)"
+    echo "  17 = Avalon Nano 3        (4.0 TH/s)"
+    echo "  18 = Avalon Nano 3S       (6.0 TH/s)"
+    echo "  19 = Avalon Mini 3        (37.5 TH/s)"
+    echo "  20 = Avalon A1346         (110.0 TH/s)"
+    echo "  21 = Avalon A1366         (130.0 TH/s)"
+    echo "  22 = WhatsMiner M30S      (88.0 TH/s)"
+    echo "  23 = WhatsMiner M31S      (74.0 TH/s)"
+    echo "  24 = WhatsMiner M50       (114.0 TH/s)"
+}
+
+# Function: show usage
+do_usage() {
+    echo "Usage: $0 {start|stop|restart|reload|status|models}"
+    echo ""
+    echo "Commands:"
+    echo "  start       - Start cgminer-sim with configured model"
+    echo "  stop        - Stop cgminer-sim gracefully"
+    echo "  restart     - Restart cgminer-sim"
+    echo "  reload      - Reload configuration (SIGHUP)"
+    echo "  status      - Show running status and API info"
+    echo "  models      - Show available miner models"
+    echo ""
+    echo "Quick Start Commands:"
+    echo "  $0 start_s19pro   - Start with S19 Pro profile"
+    echo "  $0 start_s21      - Start with S21 profile"
+    echo "  $0 start_s19kpro  - Start with S19k Pro profile"
+    echo "  $0 start_l7       - Start with L7 profile"
+    echo "  $0 start_d7       - Start with D7 profile"
+    echo ""
+    echo "Configuration Files:"
+    echo "  /etc/default/cgminer-sim  - Main configuration"
+    echo "  /config/cgminer.conf      - Miner configuration"
+    echo "  $LOGFILE                  - Log file"
+    echo ""
+    echo "Configuration Variables (/etc/default/cgminer-sim):"
+    echo "  MODEL       - Miner model number (default: 7 for S19K Pro)"
+    echo "  API_PORT    - API port (default: 4028)"
+    echo "  WEB_PORT    - Web interface port (default: 80)"
+    echo "  DEBUG_MODE  - Enable debug output (0 or 1)"
+    echo "  VERBOSE_MODE- Enable verbose logging (0 or 1)"
+    echo "  DAEMON_MODE - Run as background daemon (0 or 1)"
+    echo "  AUTO_RESTART- Auto-restart on crash (0 or 1)"
+}
+
+# Function: start specific model
+start_model() {
+    MODEL=$1
+    log_msg "Starting with model $1"
+    do_start
+}
+
+# ==================== Main ====================
+case "$1" in
+    start)
+        do_start
+        ;;
+    stop)
+        do_stop
+        ;;
+    restart)
+        do_restart
+        ;;
+    reload)
+        do_reload
+        ;;
+    status)
+        do_status
+        ;;
+    models)
+        show_models
+        ;;
+    # Quick start commands for specific models
+    start_s9)
+        MODEL=0
+        do_start
+        ;;
+    start_s9k)
+        MODEL=1
+        do_start
+        ;;
+    start_s19)
+        MODEL=3
+        do_start
+        ;;
+    start_s19pro)
+        MODEL=4
+        do_start
+        ;;
+    start_s19j)
+        MODEL=5
+        do_start
+        ;;
+    start_s19jpro)
+        MODEL=6
+        do_start
+        ;;
+    start_s19kpro)
+        MODEL=7
+        do_start
+        ;;
+    start_s19xp)
+        MODEL=8
+        do_start
+        ;;
+    start_s21)
+        MODEL=9
+        do_start
+        ;;
+    start_s21pro)
+        MODEL=10
+        do_start
+        ;;
+    start_s21hyd)
+        MODEL=11
+        do_start
+        ;;
+    start_t19)
+        MODEL=12
+        do_start
+        ;;
+    start_l7)
+        MODEL=13
+        do_start
+        ;;
+    start_d7)
+        MODEL=14
+        do_start
+        ;;
+    start_k7)
+        MODEL=15
+        do_start
+        ;;
+    start_ks5)
+        MODEL=16
+        do_start
+        ;;
+    # Legacy commands (for backward compatibility)
+    start_s19pro)
+        MODEL=4
+        do_start
+        ;;
+    start_s21)
+        MODEL=9
+        do_start
+        ;;
+    *)
+        do_usage
+        exit 1
+        ;;
+esac
+
+exit $?
